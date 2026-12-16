@@ -1,189 +1,270 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# TaskNote API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+NestJS REST API for TaskNote, a task-management application with authenticated accounts and per-user data isolation.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+The API provides task, list, and checklist operations backed by PostgreSQL through Prisma. It also implements account registration and login, JWT access tokens, rotating refresh tokens, CSRF protection, and configurable rate limiting for authentication endpoints.
 
-## Description
+- **Frontend:** https://github.com/Amir97t/todo
+- **API repository:** https://github.com/Amir97t/todo-api
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Technology Stack
 
-## API
+| Area | Technologies |
+| --- | --- |
+| Runtime and framework | Node.js 22, NestJS 12, TypeScript |
+| Database access | Prisma 7, @prisma/adapter-pg |
+| Database | PostgreSQL |
+| Authentication | Passport JWT, bcrypt, rotating refresh tokens |
+| Request protection | CSRF double-submit validation, configurable rate limiting |
+| Rate-limit storage | In-memory provider for local use; optional Upstash Redis provider |
+| Validation | class-validator, class-transformer, global NestJS ValidationPipe |
+| Tests | Vitest, Supertest |
 
-Every route is served under the `/api/v1` prefix (`GET /health` is not a
-route — health lives at `GET /api/v1/health`).
+## API Base Path
 
-Errors share one shape:
+All application routes are served under:
 
-```json
-{ "statusCode": 404, "code": "LIST_NOT_FOUND", "message": "List not found.", "error": "Not Found" }
+```text
+/api/v1
 ```
+
+## Authentication
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | /api/v1/auth/csrf | Issue a CSRF token and cookie |
+| POST | /api/v1/auth/register | Create an account and its personal Inbox |
+| POST | /api/v1/auth/login | Authenticate an account |
+| POST | /api/v1/auth/refresh | Rotate the refresh token and issue a new access token |
+| POST | /api/v1/auth/logout | Revoke the refresh-token family and clear auth cookies |
+
+Registration and login return an access token in the response body and set a refresh-token cookie. Refresh tokens are stored server-side as SHA-256 hashes, rotated on refresh, and linked as a token family. Reuse of a revoked token triggers family revocation.
+
+The refresh-token cookie is HttpOnly. The CSRF cookie is readable by the browser so the frontend can send the matching value in the X-CSRF-Token header. Production cookie settings use Secure cookies and SameSite=None; local development uses non-Secure cookies and SameSite=Lax.
+
+### Resource authentication modes
+
+The ResourceScopeGuard protects list, task, and checklist routes.
+
+| Setting | Behavior |
+| --- | --- |
+| REQUIRE_AUTH=enforce | A valid Bearer JWT is required for every resource route. Requests are scoped to that account. |
+| REQUIRE_AUTH=off | Requests without a Bearer token are restricted to legacy rows with no owner. If a Bearer token is supplied, it is still validated; invalid or expired tokens return 401. |
+
+If REQUIRE_AUTH is missing or invalid, the API fails closed to enforce. Use off only for a deliberate legacy-compatibility transition, not as a way to expose authenticated user data anonymously.
+
+In enforce mode, unsafe resource mutations also pass the CSRF guard. The resource-scope guard runs first, so unauthenticated requests are rejected before CSRF evaluation. CSRF validation checks the allowed Origin and the double-submit cookie/header pair.
+
+## Resource Endpoints
+
+### Health
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | /api/v1/health | Report API status, database status, uptime, and database-check latency |
 
 ### Lists
 
-| Method   | Path                                          | Description                    |
-| -------- | --------------------------------------------- | ------------------------------ |
-| `GET`    | `/api/v1/lists`                               | All lists, as a bare array     |
-| `POST`   | `/api/v1/lists`                               | Create a list                  |
-| `PATCH`  | `/api/v1/lists/:id`                           | Update `name` and/or `icon`    |
-| `DELETE` | `/api/v1/lists/:id?strategy=relocate\|delete` | Delete a list (default `relocate`) |
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | /api/v1/lists | Return the current scope's Inbox first, followed by custom lists |
+| POST | /api/v1/lists | Create a list |
+| PATCH | /api/v1/lists/:id | Update a list name and/or icon |
+| DELETE | /api/v1/lists/:id?strategy=relocate | Move tasks to the scope's Inbox, then delete the list |
+| DELETE | /api/v1/lists/:id?strategy=delete | Delete the list and its tasks |
 
-`GET /api/v1/lists` returns the system Inbox first, then custom lists in
-creation order. Only these fields are exposed:
+The Inbox is immutable. List names are unique within the current resource scope. A registered account receives its personal Inbox during registration.
+
+### Tasks
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | /api/v1/tasks | Query tasks |
+| POST | /api/v1/tasks | Create a task |
+| PATCH | /api/v1/tasks/:id | Update supplied task fields |
+| DELETE | /api/v1/tasks/:id | Delete a task |
+
+The task query endpoint supports:
+
+- listId: filter by list UUID.
+- completed: true or false.
+- q: case-insensitive search across title and description.
+- sort: newest, oldest, az, or za.
+
+### Checklist items
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | /api/v1/tasks/:taskId/checklist | Add an item |
+| PATCH | /api/v1/tasks/:taskId/checklist/:itemId | Update item text and/or completion state |
+| DELETE | /api/v1/tasks/:taskId/checklist/:itemId | Delete an item |
+
+Checklist access is scoped through the parent task. Items belonging to another task are not exposed through the requested task.
+
+## Error Responses
+
+Errors use a consistent JSON shape:
 
 ```json
 {
-  "id": "00000000-0000-4000-8000-000000000001",
-  "name": "Inbox",
-  "icon": "inbox",
-  "createdAt": "2026-10-04T09:47:20.000Z",
-  "updatedAt": "2026-10-04T09:47:20.000Z"
+  "statusCode": 404,
+  "code": "LIST_NOT_FOUND",
+  "message": "List not found.",
+  "error": "Not Found"
 }
 ```
 
-The Inbox is always returned under its real UUID — there is no `"inbox"`
-alias.
+Common domain and security codes include LIST_NOT_FOUND, TASK_NOT_FOUND, CHECKLIST_ITEM_NOT_FOUND, LIST_NAME_EXISTS, INBOX_IMMUTABLE, ORIGIN_INVALID, CSRF_INVALID, and RATE_LIMITED.
 
-#### Create
+## Getting Started
 
-```json
-{ "name": " Work ", "icon": "briefcase" }
-```
+### Prerequisites
 
-- `name` is trimmed before validation; an empty or whitespace-only name is `400`.
-- Duplicate names are rejected case-insensitively with `409 LIST_NAME_EXISTS`.
-- `icon` is optional and must be one of the frontend `LIST_ICON_OPTIONS`
-  values or `inbox`.
-- The id is generated server-side; success is `201` with the created list.
+- Node.js 22 (see .nvmrc).
+- PostgreSQL for local development.
+- npm.
 
-#### Update
-
-A partial body of `name` and/or `icon`, with the same trim, uniqueness and
-icon rules. Uniqueness excludes the list being updated, so renaming a list to
-its own normalised name succeeds. A missing list is `404 LIST_NOT_FOUND`.
-
-The system Inbox is immutable: any `name` or `icon` change returns
-`403 INBOX_IMMUTABLE`.
-
-#### Delete
-
-`strategy` defaults to `relocate` and must be `relocate` or `delete`
-(`400` otherwise).
-
-- `relocate` — moves every task in the list to the Inbox, then deletes the list.
-- `delete` — deletes every task in the list (checklist items follow via
-  cascade), then deletes the list.
-
-Both run in one transaction and return:
-
-```json
-{ "id": "<deleted uuid>", "strategy": "relocate", "tasksAffected": 3 }
-```
-
-A missing list is `404 LIST_NOT_FOUND`. Deleting the Inbox is
-`403 INBOX_IMMUTABLE`.
-
-## Project setup
+### 1. Clone and install
 
 ```bash
-$ npm install
+git clone https://github.com/Amir97t/todo-api.git
+cd todo-api
+npm install
 ```
 
-## Compile and run the project
+The repository runs prisma generate as a post-install step. If needed, run it manually:
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+npm run prisma:generate
 ```
 
-## Run tests
+### 2. Configure environment variables
+
+Copy the example environment file:
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+cp .env.example .env
 ```
 
-## Deployment
+Set at least the following values:
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+```env
+DATABASE_URL="postgresql://user:password@localhost:5432/todo_dev?schema=public"
+DIRECT_URL="postgresql://user:password@localhost:5432/todo_dev?schema=public"
+JWT_SECRET="replace-with-a-long-random-secret"
+CORS_ORIGIN="http://localhost:5173"
+REQUIRE_AUTH=enforce
+RATE_LIMIT=off
+```
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Generate a local JWT secret, for example:
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+openssl rand -hex 32
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+Do not commit real secrets or your .env file.
 
-## Observability
+### 3. Create or update the database
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+For a new local database:
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+```bash
+npx prisma migrate dev
+```
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+To apply committed migrations in a deployment environment:
 
-## Resources
+```bash
+npx prisma migrate deploy
+```
 
-Check out a few resources that may come in handy when working with NestJS:
+Prisma CLI uses DIRECT_URL for migrations. The running NestJS application uses DATABASE_URL. For a managed PostgreSQL provider such as Neon, use a direct connection string for DIRECT_URL; DATABASE_URL may use the provider's pooled connection string where appropriate.
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observer](https://observer.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+### 4. Start the API
 
-## Support
+```bash
+npm run start:dev
+```
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+The API listens on port 3000 by default. Check the health endpoint:
 
-## Stay in touch
+```text
+GET http://localhost:3000/api/v1/health
+```
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+The health response includes database connectivity status and latency.
 
-## License
+## Environment Variables
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| DATABASE_URL | Yes | Runtime PostgreSQL connection used by Prisma |
+| DIRECT_URL | Yes for Prisma CLI | Direct PostgreSQL URL used by Prisma migrations and CLI |
+| JWT_SECRET | Yes | Signs and verifies access JWTs |
+| PORT | No | HTTP port; defaults to 3000 |
+| CORS_ORIGIN | Yes for browser clients | Comma-separated exact frontend origins; wildcard origins are not supported for credentialed requests |
+| REQUIRE_AUTH | No | enforce or off; missing/invalid values default to enforce |
+| RATE_LIMIT | No | off by default; set to on to enable auth rate limiting |
+| RATE_LIMIT_PROVIDER | When rate limiting is on | redis by default, or memory for local/testing use |
+| RATE_LIMIT_HMAC_SECRET | When rate limiting is on | Server-only secret used to derive email rate-limit bucket keys |
+| RATE_LIMIT_LOGIN | No | Login limit; defaults to 10/min |
+| RATE_LIMIT_REGISTER | No | Registration limit; defaults to 5/hour |
+| RATE_LIMIT_REFRESH | No | Refresh limit; defaults to 30/min |
+| UPSTASH_REDIS_REST_URL | If provider is redis | Upstash Redis REST endpoint |
+| UPSTASH_REDIS_REST_TOKEN | If provider is redis | Upstash Redis REST token |
+
+When RATE_LIMIT=on, the provider defaults to Redis and missing Redis credentials fail startup/configuration rather than silently falling back to per-instance memory. Use the memory provider explicitly for local development only. Generate RATE_LIMIT_HMAC_SECRET with a cryptographically secure random value; never commit it.
+
+## Available Scripts
+
+| Command | Purpose |
+| --- | --- |
+| npm run build | Compile the NestJS application |
+| npm run start | Start the application |
+| npm run start:dev | Start with watch mode |
+| npm run start:prod | Run the compiled application |
+| npm run lint | Run Oxlint on source and tests |
+| npm test | Run unit and service tests |
+| npm run test:e2e | Run API end-to-end tests |
+| npm run test:cov | Run tests with coverage |
+| npm run prisma:generate | Generate the Prisma client |
+| npm run prisma:migrate | Run development migrations |
+| npm run prisma:deploy | Apply committed migrations |
+
+## Project Structure
+
+```text
+src/
+├── app/            # Global validation and exception handling
+├── auth/           # Registration, login, JWT, refresh, CSRF, rate limiting
+├── common/         # Shared resource-scope types and constants
+├── health/         # Database-aware health endpoint
+├── lists/          # List endpoints and ownership-scoped service
+├── prisma/         # Prisma client and PostgreSQL adapter
+└── tasks/          # Task and checklist endpoints and services
+
+prisma/
+├── migrations/     # Versioned database migrations
+└── schema.prisma   # User, refresh-token, list, task, checklist models
+
+test/               # API end-to-end and security tests
+```
+
+## Security and Operational Notes
+
+- REQUIRE_AUTH defaults to enforce; do not set it to off for a public multi-user deployment.
+- Keep JWT_SECRET, the rate-limit HMAC secret, Upstash credentials, and deployment secrets out of source control.
+- Set CORS_ORIGIN to exact trusted origins. Do not use * with credentialed cookies.
+- Enable a shared Redis rate-limit provider for horizontally scaled deployments if rate limiting is required; the in-memory provider is process-local.
+- The code includes automated ownership, CSRF, refresh-token, validation, and rate-limit tests, but a portfolio project is not a substitute for an independent security review or operational monitoring.
+
+## Author
+
+**Amir Taghizadeh**
+
+- Frontend repository: https://github.com/Amir97t/todo
+- Portfolio: https://amirdev97.vercel.app/en
+- GitHub: https://github.com/Amir97t
